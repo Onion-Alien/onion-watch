@@ -381,8 +381,28 @@ def translate_qt_buttons(app) -> bool:
     _translator = ButtonWords(app)
     app.installTranslator(_translator)
     # out again before Python shuts down: Qt mustn't call into it while it does
-    app.aboutToQuit.connect(lambda: app.removeTranslator(_translator))
+    app.aboutToQuit.connect(release_qt_buttons)
     return True
+
+
+def release_qt_buttons() -> None:
+    """Take translate_qt_buttons' translator out again: as the app quits, and when the
+    add-on is shut down inside Onion Board (an app-wide translator, and the connection
+    to the app's aboutToQuit, would keep this copy of the add-on alive after it's
+    removed)."""
+    global _translator
+    if _translator is None:
+        return
+    from PySide6.QtCore import QCoreApplication
+    app = QCoreApplication.instance()
+    tr, _translator = _translator, None
+    if app is not None:
+        try:
+            app.aboutToQuit.disconnect(release_qt_buttons)
+        except (RuntimeError, TypeError):   # not connected (already quitting)
+            pass
+        app.removeTranslator(tr)
+    tr.deleteLater()
 
 
 def _read(path: Path) -> dict:

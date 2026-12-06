@@ -10,7 +10,6 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from onionwatch.core import usage
@@ -18,6 +17,7 @@ from onionwatch.engine.screenwatch import Trigger
 from onionwatch.i18n import _
 from onionwatch.ui.triggers.controller import MAX_TRIGGERS, Controller, needs_part
 from onionwatch.ui.triggers.pictures import _num, delete_picture
+from onionwatch.ui.kit.later import later
 
 KEEP_DAYS = 30          # deleted triggers stay in Recently deleted this long
 MAX_DELETED = 50        # ...and at most this many of them
@@ -109,7 +109,7 @@ class BinControl(Controller):
         self._label_bin()
         # tab.scroll is the page's QScrollArea: pyright sees QWidget.scroll(), the method
         # it shadows
-        QTimer.singleShot(0, row, lambda: tab.scroll.ensureWidgetVisible(row))  # pyright: ignore[reportAttributeAccessIssue]
+        later(0, row, lambda: tab.scroll.ensureWidgetVisible(row))  # pyright: ignore[reportAttributeAccessIssue]
         usage.used("restore-deleted")
         return True
 

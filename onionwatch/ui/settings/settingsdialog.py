@@ -31,6 +31,7 @@ from onionwatch.ui.kit import fit, icons
 from onionwatch.ui.kit.panel import hint_label
 from onionwatch.ui.kit.wheelguard import no_wheel
 from onionwatch.i18n import _
+from onionwatch.ui.kit.later import later
 
 
 def group_label(group: str) -> str:
@@ -658,7 +659,7 @@ class SettingsDialog(QDialog):
         btn.setProperty("flash_was", was)
         btn.setMinimumWidth(btn.sizeHint().width())
         btn.setText(text)
-        QTimer.singleShot(ms, btn, lambda: (btn.setText(was), btn.setProperty("flash_was", None)))
+        later(ms, btn, lambda: (btn.setText(was), btn.setProperty("flash_was", None)))
 
     def _language_card(self) -> QFrame:
         """The app's language: a button showing the one picked, opening a window of

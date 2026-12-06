@@ -111,11 +111,19 @@ class BoardSettings(QScrollArea):
         self.setWidget(body)
         # room for the scroll bar while there is one, so it never covers the cards; none
         # without one, so the cards line up with the bars under them
-        bar = self.verticalScrollBar()
-        bar.rangeChanged.connect(
-            lambda _lo, hi: v.setContentsMargins(0, 0, bar.sizeHint().width() + 6 if hi else 0, 0))
+        # (a method, not a lambda holding the bar: the bar's wrapper can be gone while Qt
+        # still announces a range, and a method of this widget is dropped with it)
+        self._body_layout = v
+        self.verticalScrollBar().rangeChanged.connect(self._room_for_bar)
         self.retheme()
         self._find_remove()
+
+    def _room_for_bar(self, _lo: int, hi: int):
+        try:
+            room = self.verticalScrollBar().sizeHint().width() + 6 if hi else 0
+            self._body_layout.setContentsMargins(0, 0, room, 0)
+        except RuntimeError:   # being torn down: its bar or layout is already gone
+            pass
 
     def _link(self, text: str, icon: str, tip: str, url: str) -> QPushButton:
         b = QPushButton(text)

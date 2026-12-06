@@ -13,7 +13,7 @@ top of the tab and flashes the taskbar button; Stop all on the board stops it to
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from onionwatch import __version__, i18n
@@ -140,6 +140,13 @@ class BoardPanel(QWidget):
         return self.panel.fit_parts()
 
     def shutdown(self):
+        """Let go of everything the tab started, so the board can free it (and, once the
+        add-on is removed, this copy of the add-on): the watcher's thread, every timer,
+        the count forwarded to the board, the Qt buttons' translator. Nothing of the tab
+        is called back afterwards."""
         self.panel.stop_ringing()
         self.panel.shutdown()
+        for timer in self.findChildren(QTimer):
+            timer.stop()
         usage.forward_to(None)
+        i18n.release_qt_buttons()

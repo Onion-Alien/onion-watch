@@ -22,6 +22,7 @@ import logging
 import math
 import time
 import uuid
+import weakref
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,7 @@ from onionwatch.ui.triggers.pictures import (copied_picture, cut_size, delete_pi
 from onionwatch.ui.triggers.packcontrol import PackControl
 from onionwatch.ui.triggers.profilecontrol import ProfileControl
 from onionwatch.ui.triggers.windowpicker import places_label
+from onionwatch.ui.kit.later import later
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +189,7 @@ class TriggersTab(QWidget):
         self._tints: dict[str, np.ndarray | None] = {}      # ...-> its colours in brief
         self._colours: dict[str, np.ndarray | None] = {}    # ...-> its colours (RGB)
         self._gen = 0                   # bumped to drop sounds still waiting to play
+        self._shut = False              # shutdown() has run
         self._bag = ShuffleBag()        # "Random": each trigger's sounds, each once per round
         self._order: dict[str, int] = {}   # "In order": each trigger's next sound
         self.watcher = screenwatch.Watcher(self._fired.emit, hits=True,
@@ -400,8 +403,7 @@ class TriggersTab(QWidget):
         # (resized: _fit_empty_card; pyright takes self.scroll for QWidget.scroll())
         self.scroll.installEventFilter(self)  # pyright: ignore[reportAttributeAccessIssue]
         # the cards keep a gap from the scroll bar instead of running up against it
-        self.scroll.verticalScrollBar().rangeChanged.connect(
-            lambda _lo, hi: self.list_layout.setContentsMargins(0, 0, 10 if hi else 0, 0))
+        self.scroll.verticalScrollBar().rangeChanged.connect(self._room_for_bar)
         # a wide window: the list on the left, the trigger picked in it on the right
         # (_set_split). Narrower, the list is the whole width and a card opens in it
         self.body = QWidget()
@@ -1246,7 +1248,14 @@ class TriggersTab(QWidget):
             row._show_mode()           # the badge of a trigger without pictures
             row.show_score(self.watcher.scores.get(row.t.id) if self.is_active() else None)
 
+    def _room_for_bar(self, _lo: int, hi: int):
+        try:
+            self.list_layout.setContentsMargins(0, 0, 10 if hi else 0, 0)
+        except RuntimeError:   # being torn down: the list is already gone
+            pass
+
     def shutdown(self):
+        self._shut = True               # callbacks still out (the host's add_sound) do nothing
         self._clear_editor_cache()
         self._input_poll.stop()
         self.poll.stop()
@@ -1321,7 +1330,7 @@ class TriggersTab(QWidget):
                 row.flash(_("Seen in {place}! Playing in {s:g} s…", place=place, s=t.delay)
                           if place else _("Seen! Playing in {s:g} s…", s=t.delay),
                           int(t.delay * 1000) + 1500)
-            QTimer.singleShot(int(t.delay * 1000), self, lambda: self._fire(tid, gen))
+            later(int(t.delay * 1000), self, lambda: self._fire(tid, gen))
         else:
             self._fire(tid, gen)
 
@@ -1750,7 +1759,7 @@ class TriggersTab(QWidget):
         if need is not None and need.id not in self.rows:
             self._place_row(need, sec, open_=True)
         if len(todo) > BUILD_NOW:
-            QTimer.singleShot(0, self, lambda: self._build_more(sec))
+            later(0, self, lambda: self._build_more(sec))
         self._refresh_counts()
 
     def _build_more(self, sec: CategorySection):
@@ -1767,7 +1776,7 @@ class TriggersTab(QWidget):
             self._place_row(t, sec)
             made += 1
         if len(todo) > made:
-            QTimer.singleShot(0, self, lambda: self._build_more(sec))
+            later(0, self, lambda: self._build_more(sec))
 
     def _counts(self) -> tuple[int, int, int]:
         """(triggers, on, pictures on) over the whole list."""
@@ -2374,7 +2383,7 @@ class TriggersTab(QWidget):
             self._web_tip(row)
         self._store()
         self.trigger_added.emit()
-        QTimer.singleShot(0, row, lambda: self.scroll.ensureWidgetVisible(row))
+        later(0, row, lambda: self.scroll.ensureWidgetVisible(row))
         row.name.setFocus()
         row.name.selectAll()
         return t
@@ -2464,7 +2473,7 @@ class TriggersTab(QWidget):
         """Said on the card when a picture not cut from the game is added (once the
         card's been redrawn for it: that sets its line back)."""
         text = _("From the web: looked for at every size. Never found? Cut it from the game.")
-        QTimer.singleShot(0, row, lambda: row.flash(text, 9000, "warn"))
+        later(0, row, lambda: row.flash(text, 9000, "warn"))
 
     def _say(self, items: list[tuple[str, str, str]], title: str):
         """One warning for a list of (picture name, title, text): the picture's own
@@ -2804,7 +2813,10 @@ class TriggersTab(QWidget):
         tid = row.t.id
         row.flash(_("Adding the sound…"), 60_000)
         try:
-            self.host.add_sound(path, lambda sid: self._sound_added(tid, sid))
+            # the host keeps `done` until the file is in, maybe after this tab is gone:
+            # it holds the tab only weakly, and a closed tab ignores it
+            added = weakref.WeakMethod(self._sound_added)
+            self.host.add_sound(path, lambda sid: (f := added()) is not None and f(tid, sid))
         except OSError as e:
             row.flash("", 0)
             QMessageBox.warning(self, _("Can't use that sound"), str(e))
@@ -2812,6 +2824,8 @@ class TriggersTab(QWidget):
     def _sound_added(self, tid: str, sid: str | None):
         """A sound file picked on a card has been added to the host (sid), or couldn't
         be (None): put it on that trigger, if it's still there."""
+        if self._shut:
+            return
         t = next((t for t in self.triggers if t.id == tid), None)
         row = self.rows.get(tid)
         if row is not None:
@@ -2941,7 +2955,7 @@ class TriggersTab(QWidget):
         row = self._add_row(t)
         self._store()
         self.trigger_added.emit()
-        QTimer.singleShot(0, row, lambda: self.scroll.ensureWidgetVisible(row))
+        later(0, row, lambda: self.scroll.ensureWidgetVisible(row))
         return row
 
     @needs_part()
