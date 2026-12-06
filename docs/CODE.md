@@ -179,6 +179,7 @@ our files that deep: `core/usage.py` `_OUR_FRAME`).
 | `onionwatch/ui/kit/fit.py` | dialogs grow to fit their wrapped text (a translation is often longer), shared with Onion Board |
 | `scripts/i18n_extract.py` | the wrapped texts against the catalogs: what's missing or unused per language, `--update`, `--check` |
 | `onionwatch/audio/shuffle.py` | picking sounds "at random" without repeats |
+| `onionwatch/ui/kit/later.py` | `later(ms, widget, fn)`: a call a moment from now that goes with the widget (a single shot on a widget freed first would keep what its lambda holds) |
 | `onionwatch/ui/kit/wheelguard.py` | the mouse wheel scrolls the page instead of changing a box |
 | `scripts/docs.py`, `scripts/screenshots.py`, `scripts/buildtools/make_art.py` | `sync_style.py` copies Onion Board's style kit into `onionwatch/style`; the others: the README and website in one go: the screenshots and `docs/art` (rendered offscreen from made-up data), the version and VirusTotal line from `docs/release.json`, picture links that skip cached copies |
 | `build.ps1`, `installer/OnionWatch.iss` | the Windows build (PyInstaller) and its installer (Inno Setup) |
