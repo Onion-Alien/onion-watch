@@ -144,3 +144,16 @@ def _free_test_windows():
             except RuntimeError:   # already gone on the C++ side
                 pass
     app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_window_capture(monkeypatch):
+    """No test starts a real Windows Graphics Capture (it would read a real window):
+    a window PrintWindow sees black finds none to fall back on unless the test puts
+    a stand-in in."""
+    from onionwatch.engine import wgc, windows
+
+    def refuse(_hwnd):
+        raise OSError("no Windows Graphics Capture in tests")
+    monkeypatch.setattr(wgc, "WgcCapture", refuse)
+    monkeypatch.setattr(windows.WindowGrabber, "_open_wgc", staticmethod(refuse))
