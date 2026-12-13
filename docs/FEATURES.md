@@ -139,9 +139,15 @@ A fullscreen game you're playing (it's in front and fills its screen, exclusive 
 borderless) is read straight off that screen, so watching its window works even in
 exclusive fullscreen; alt-tab away and the window is copied as usual. An exclusive
 game that loses focus but keeps its screen (you clicked onto another monitor) is still
-read off that screen while nothing else shows over it there. If a game's window still
-comes out black while it isn't in front (some anti-cheat does this), set the trigger
-to watch the **screen** the game is on instead.
+read off that screen while nothing else shows over it there.
+
+Some games can't draw themselves for `PrintWindow` (DirectX 12, Vulkan) and come out
+black behind other windows. On Windows 11 those are copied with Windows Graphics
+Capture instead, Windows' own copy of the window from the desktop compositor (what
+Discord's screen share and OBS's Window Capture use), with its yellow capture border
+turned off. Windows 10 can't turn that border off, so it isn't used there. If a game's
+window still comes out black while it isn't in front (exclusive fullscreen, some
+anti-cheat), set the trigger to watch the **screen** the game is on instead.
 
 Screens Windows shows in HDR, or with Windows 11's automatic colour management, are
 read in their true colours, so pictures cut from ordinary screenshots match there too.

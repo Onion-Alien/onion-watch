@@ -8,8 +8,12 @@ away from it. Two things it can't do:
 
 - a **minimized** window isn't drawn at all, so there's nothing to see
   (`WindowGrabber.minimized`); covering it with other windows is fine;
-- a few games (exclusive fullscreen, some anti-cheat) come out black
-  (`Watcher.black` says so); watching the screen they're on works for those.
+- some games come out black: PrintWindow asks the game to draw itself, and a
+  DirectX 12, Vulkan or flip-model one often can't. Those are copied with Windows
+  Graphics Capture instead (`wgc`, the way Discord's screen share and OBS's Window
+  Capture see a window): it takes the picture from the desktop compositor. Only an
+  exclusive-fullscreen game out of front is left (`Watcher.black` says so), and
+  watching the screen it's on works for that.
 
 PrintWindow also waits for the window's program to draw it: a game that's "Not
 Responding" (or stuck loading) would hold it, and every other window's checks, for as
@@ -43,7 +47,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from onionwatch.engine import screenwatch
+from onionwatch.engine import screenwatch, wgc
 from onionwatch.engine.screenwatch import (_BITMAPINFOHEADER, FMT_BGRA8, RETRY_S, CaptureLost,
                                            Monitor, WindowRef, frame_rgb, gray_2x, is_black, pick,
                                            to_gray)
@@ -75,6 +79,20 @@ SMTO_ABORTIFHUNG = 0x2
 # a window that takes longer than this to answer is busy (hung, loading): not copied
 # this check. A game answers within a frame or two
 ANSWER_MS = 50
+# a window read with Windows Graphics Capture that was restored from minimized waits
+# this long at most for a frame drawn after the restore (a window standing still may
+# not send one)
+WGC_STALE_S = 1.0
+# how long snapshot() waits for Windows Graphics Capture's first frame
+WGC_FIRST_S = 0.5
+# a window both PrintWindow and Windows Graphics Capture see black (a loading screen,
+# an exclusive-fullscreen game out of front) tries the latter again this often:
+# setting one up costs ~0.1 s
+WGC_RETRY_S = 10.0
+# new frames in a row that don't come at the client area's size before Windows
+# Graphics Capture is given up on for the window (its client area sticks out of its
+# frame: never seen whole that way)
+WGC_WRONG_SIZE = 5
 
 
 class WindowGone(OSError):
@@ -493,13 +511,40 @@ def snapshot(hwnd: int) -> np.ndarray | None:
         return None
     bm = _Bitmap(w, h)
     try:
-        if not u.PrintWindow(hwnd, bm.dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT):
-            return None
-        out = bm.pixels.copy()
-        out[..., 3] = 255       # the alpha GDI leaves is meaningless
-        return out
+        out = None
+        if u.PrintWindow(hwnd, bm.dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT):
+            out = bm.pixels.copy()
+            out[..., 3] = 255   # the alpha GDI leaves is meaningless
     finally:
         bm.close()
+    if out is None or is_black(to_gray(out[::8, ::8])):
+        # PrintWindow can't see it (a DirectX 12 or Vulkan game, say): the compositor's copy
+        seen = _wgc_snapshot(hwnd)
+        if seen is not None:
+            return seen
+    return out
+
+
+def _wgc_snapshot(hwnd: int) -> np.ndarray | None:
+    """One picture of the window's client area with Windows Graphics Capture (a
+    copy), or None when that can't be had within WGC_FIRST_S."""
+    try:
+        cap = wgc.WgcCapture(hwnd)
+    except OSError as e:
+        log.info("Windows Graphics Capture can't copy the window either (%s)", e)
+        return None
+    try:
+        end = time.monotonic() + WGC_FIRST_S
+        while time.monotonic() < end:
+            px = cap.frame()
+            if px is not None:
+                return px.copy()
+            time.sleep(0.01)
+        return None
+    except OSError:
+        return None
+    finally:
+        cap.close()
 
 
 def screen_snapshot(left: int, top: int, width: int, height: int) -> np.ndarray | None:
@@ -540,7 +585,12 @@ class WindowGrabber:
     screen (you clicked onto another monitor), still read off it then. The first
     copy after it was read off its screen is thrown away too (unless it's black):
     Windows can hand back one from before then, from before it went fullscreen,
-    say (a picture that went away meanwhile would fire)."""
+    say (a picture that went away meanwhile would fire).
+
+    A window PrintWindow only sees black (a DirectX 12, Vulkan or flip-model game) is
+    copied with Windows Graphics Capture (`wgc.WgcCapture`) from then on, for as long
+    as this grabber has it (`via_wgc`); the screen it fills is still read while it's
+    in front, as before."""
 
     lost = False
     follows = True          # opened on the window follow() picks (the watcher's)
@@ -559,6 +609,7 @@ class WindowGrabber:
     _alone = staticmethod(alone_on_screen)
     _share = staticmethod(screenwatch.share_dup)
     _answers = staticmethod(answering)
+    _open_wgc = staticmethod(wgc.WgcCapture)
     color: np.ndarray | None = None
     raw: tuple | None = None    # the last grab's pixels as sampled: (pixels, format, factor)
     # ...and all of the window's own (BGRA, a view of the bitmap: only good until the
@@ -586,6 +637,13 @@ class WindowGrabber:
         self._dup_said = False      # ...which the log said once
         self.dark = False           # out of front, copying it gave black (see the class)
         self._recheck_at = 0.0      # ...read off its screen until then, then copied again
+        self.via_wgc = False        # PrintWindow saw black: copied with Windows Graphics Capture
+        self._wgc = None            # ...that capture, while it runs
+        self._wgc_seen = -1         # ...the frame it last gave out (its `frames`)
+        self._wgc_next = 0.0        # ...not tried again before this (it failed or saw black too)
+        self._wgc_said = False      # ...which the log said once
+        self._wgc_wrong = 0         # ...new frames in a row not at the client area's size
+        self._stale_at = 0.0        # when it was found restored from minimized
         self.source = (0, 0)
         size = client_size(self.hwnd)
         if min(size) >= 2:
@@ -631,6 +689,8 @@ class WindowGrabber:
             self.last = None        # not given out again for a failed copy once it's back
             self._off_screen()
             return None
+        if self.minimized:
+            self._stale_at = time.monotonic()
         self.minimized = False
         self.full = None
         size = client_size(self.hwnd)
@@ -659,6 +719,10 @@ class WindowGrabber:
             if self.on_screen:
                 self.left_screen = True
             self._off_screen()
+        if self.via_wgc:
+            done, gray = self._from_wgc(size)
+            if done:
+                return gray
         if not self._print():
             return self.last
         if client_size(self.hwnd) != size:
@@ -674,6 +738,11 @@ class WindowGrabber:
             self.last = None
             return None
         left, self.left_screen = self.left_screen, False
+        if self.last is not None and is_black(self.last) and not self.via_wgc:
+            # PrintWindow sees black: try the compositor's copy of it
+            gray = self._try_wgc(size)
+            if gray is not None:
+                return gray
         self.dark = not front and self.last is not None and is_black(self.last)
         if left and not self.dark:
             # copied again after being read off its screen: this copy can be from
@@ -712,13 +781,106 @@ class WindowGrabber:
             self.failures += 1      # the watcher says so if it keeps happening
             return False
         self.failures = 0
-        self.full = bm.pixels
-        sample = pick(bm.pixels, self.ys, self.xs)
+        self._take(bm.pixels)
+        return True
+
+    def _take(self, px: np.ndarray):
+        """A copy of the whole client area (BGRA) into `last` (and full, raw, color)."""
+        self.full = px
+        sample = pick(px, self.ys, self.xs)
         self.last = gray_2x(sample) if self.factor == 2 else to_gray(sample)
         self.color = frame_rgb(sample, factor=self.factor) if self.want_color else None
         self.raw = (sample, FMT_BGRA8, self.factor)
         self.on_screen = False
-        return True
+
+    def _try_wgc(self, size: tuple[int, int]) -> np.ndarray | None:
+        """PrintWindow gave black: copy it with Windows Graphics Capture instead. Its
+        picture when that sees more than black (it's used from now on, `via_wgc`),
+        else None and PrintWindow goes on (tried again after WGC_RETRY_S)."""
+        if time.monotonic() < self._wgc_next:
+            return None
+        done, gray = self._from_wgc(size, wait=True)
+        if done and gray is not None and not is_black(gray):
+            if not self._wgc_said:
+                self._wgc_said = True
+                log.info("%s comes out black with PrintWindow: copied with Windows Graphics "
+                         "Capture instead", self.ref.label)
+            self.via_wgc = True
+            return gray
+        self._drop_wgc()
+        self._wgc_next = time.monotonic() + WGC_RETRY_S
+        # PrintWindow's black picture stays `last`
+        return None
+
+    def _from_wgc(self, size: tuple[int, int], wait: bool = False
+                  ) -> tuple[bool, np.ndarray | None]:
+        """Copy it with Windows Graphics Capture: (True, the picture or None while
+        there's no frame of it yet at its size), or (False, None) when that doesn't
+        work (PrintWindow goes on, `via_wgc` is dropped). `wait`: give its first
+        frame up to WGC_FIRST_S to come."""
+        now = time.monotonic()
+        if self._wgc is None:
+            try:
+                self._wgc = self._open_wgc(self.hwnd)
+            except OSError as e:
+                if not self._wgc_said:
+                    self._wgc_said = True
+                    log.info("%s can't be copied with Windows Graphics Capture (%s)",
+                             self.ref.label, e)
+                self._wgc_next = now + RETRY_S
+                self.via_wgc = False
+                return False, None
+            self._wgc_seen = -1
+            self._wgc_wrong = 0
+        cap = self._wgc
+        try:
+            px = cap.frame()
+            end = now + WGC_FIRST_S
+            while wait and px is None and time.monotonic() < end:
+                time.sleep(0.01)
+                px = cap.frame()
+        except OSError as e:
+            log.info("Windows Graphics Capture of %s stopped (%s): copying it with PrintWindow",
+                     self.ref.label, e)
+            self._drop_wgc()
+            self._wgc_next = now + RETRY_S
+            return False, None
+        self.cpu_elsewhere = 0.0
+        new = cap.frames != self._wgc_seen
+        if px is None:
+            return True, None               # no frame yet
+        if px.shape[:2] != (size[1], size[0]):
+            # not a frame at its new size yet
+            self._wgc_seen = cap.frames
+            self._wgc_wrong += new
+            if self._wgc_wrong >= WGC_WRONG_SIZE:
+                log.info("Windows Graphics Capture of %s doesn't come at its size: copying "
+                         "it with PrintWindow", self.ref.label)
+                self._drop_wgc()
+                self._wgc_next = now + WGC_RETRY_S
+                return False, None
+            return True, None
+        self._wgc_wrong = 0
+        if self.stale:
+            if not new and now - self._stale_at < WGC_STALE_S:
+                return True, None           # the frame from before it was minimized
+            self.stale = False
+        if not new and self.last is not None:
+            return True, self.last          # it hasn't changed
+        self._wgc_seen = cap.frames
+        self.failures = 0
+        self.left_screen = False
+        self._take(px)
+        return True, self.last
+
+    def _drop_wgc(self):
+        self.via_wgc = False
+        if self._wgc is not None:
+            try:
+                self._wgc.close()
+            except OSError:
+                log.debug("closing a window capture failed", exc_info=True)
+            self._wgc = None
 
     def _from_screen(self, mon: Monitor) -> tuple[bool, np.ndarray | None]:
         """The window fills `mon` and is in front: read it off that screen. (True,
@@ -799,6 +961,7 @@ class WindowGrabber:
 
     def close(self):
         self._leave_screen()
+        self._drop_wgc()
         self.full = None
         if self._bm is not None:
             self._bm.close()

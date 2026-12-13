@@ -33,8 +33,10 @@ see its privacy page.
 
 - **Pictures of the windows or screens you pick**, to find the pictures you cut out:
   a window is copied with Windows' `PrintWindow` (so it's still seen behind other
-  windows), a screen with Windows' Desktop Duplication, the same way screen recorders
-  and Discord's screen share do. Kept in memory only.
+  windows), or, for a game that comes out black that way, with Windows Graphics
+  Capture (Windows 11, its border turned off); a screen with Windows' Desktop
+  Duplication. The same ways screen recorders and Discord's screen share do: nothing
+  is loaded into the game and its memory isn't read. Kept in memory only.
 - **The list of open windows** (their titles and program names), so you can pick
   one, and to find a picked game again when it restarts.
 - **How long since the mouse or keyboard was last touched**, from Windows' own idle
