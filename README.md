@@ -15,8 +15,8 @@ until you're back.
 ## ⬇️ [Download Onion Watch for Windows](https://github.com/Onion-Alien/onion-watch/releases/latest/download/OnionWatch-Installer.exe)
 
 <!-- release -->
-Version **0.13.3** · Windows 10 / 11 · free, no account, no internet needed ·
-[VirusTotal: 68 of 68 clean](https://www.virustotal.com/gui/file/b759ef6ccecb19049c6978c37a46aaa38bdd46f8542c8349d1a37f5373fc3eb1) · [what's new](https://github.com/Onion-Alien/onion-watch/releases/latest)
+Version **0.13.6** · Windows 10 / 11 · free, no account, no internet needed ·
+[VirusTotal: 61 of 61 clean](https://www.virustotal.com/gui/file/d5a9f71ebb343c9b1e71e2f1552e15e9dc4d899f7fe81f5196e226477ce7e59c) · [what's new](https://github.com/Onion-Alien/onion-watch/releases/latest)
 <!-- /release -->
 
 ![Onion Watch watching a game, one trigger open](docs/screenshots/main.png?v=ab1bf824)
