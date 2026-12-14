@@ -2,10 +2,11 @@
 
 What changed between releases, for the release notes. Newest first.
 
-## Unreleased
+## 0.13.6 (2026-12-14)
 
 - **Games that came out black behind other windows are now seen.** Some games (DirectX 12, Vulkan) can't draw themselves when Watch asks, so their window came out black once you alt-tabbed away. Watch now takes those from Windows' own copy of the window instead, the same way Discord's screen share and OBS's *Window Capture* do. It still only looks: nothing is loaded into the game, its memory isn't read and no keys are sent. It needs Windows 11, where it can turn off the yellow "being recorded" border (Windows 10 can't, so there it works as before). A minimized game still can't be seen: Windows stops drawing it.
 - **"Any size" no longer goes off on look-alikes.** A picture found smaller or bigger than you cut it is now checked again in full detail before it counts. A name badge (a round icon and a name) kept playing every few seconds on a web page's file list, which only has folder icons and file names in the same layout.
+- Inside Onion Board, the Settings tab no longer shows an error when it closes, and removing the add-on now frees its tab instead of keeping it in memory.
 
 ## 0.13.5 (2026-11-12)
 
