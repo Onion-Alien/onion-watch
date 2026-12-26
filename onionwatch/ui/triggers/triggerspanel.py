@@ -59,7 +59,7 @@ from onionwatch.ui.triggers.pictures import (Loaded, copied_picture, cut_size, d
                                              fit_web, flatness, hit_image, is_web, picture_file,
                                              picture_filter, picture_name, picture_of,
                                              pictures_dir, read_loaded, read_small, save_picture,
-                                             set_cut_size, set_web, with_alpha)
+                                             set_cut_size, set_web, sweep_unfinished, with_alpha)
 from onionwatch.ui.triggers.packcontrol import PackControl
 from onionwatch.ui.triggers.profilecontrol import ProfileControl
 from onionwatch.ui.triggers.windowpicker import places_label
@@ -185,6 +185,7 @@ class TriggersTab(QWidget):
         self.groups = profiles.Groups.load(s, [t.category for t in self.triggers])
         self.groups.ensure(profiles.UNCATEGORISED)
         self.apps = profiles.AppWatch()
+        sweep_unfinished(self.pictures)
         self._active = self.groups.active()
         self.sections: dict[str, CategorySection] = {}
         self._lister = windows.list_windows     # the open windows, and the one in front
@@ -203,6 +204,7 @@ class TriggersTab(QWidget):
         self._colours: dict[str, np.ndarray | None] = {}    # ...-> its colours (RGB)
         self._gen = 0                   # bumped to drop sounds still waiting to play
         self._shut = False              # shutdown() has run
+        self._reading = False           # _sync is reading pictures (or mustn't yet)
         self._bag = ShuffleBag()        # "Random": each trigger's sounds, each once per round
         self._order: dict[str, int] = {}   # "In order": each trigger's next sound
         self.watcher = screenwatch.Watcher(self._fired.emit, hits=True,
@@ -581,7 +583,11 @@ class TriggersTab(QWidget):
         self.poll.timeout.connect(self._poll)
         self._label_watch()
         if ok and s.get("on") and self.triggers:
-            self.btn_watch.setChecked(True)    # it was on when the app last closed
+            # it was on when the app last closed. Its pictures are read once the page and
+            # the window it's in are made: reading them lets events through (_sync)
+            self._reading = True
+            self.btn_watch.setChecked(True)
+            later(0, self, self._first_sync)
 
     # ------------------------------------------------------------------ search
     def resizeEvent(self, event):
@@ -1155,6 +1161,8 @@ class TriggersTab(QWidget):
             usage.used("watching")
             self._fill_sources()
             self._sync()
+            if self._shut or not self.is_active():
+                return      # stopped (which has all been done), or closed, meanwhile
             self.watcher.start()
             self.poll.start(POLL_MS)
         else:
@@ -1275,14 +1283,41 @@ class TriggersTab(QWidget):
         self.watcher.stop()
         self.cancel_pending()
 
+    def _first_sync(self):
+        """Watching was on when the app last closed: its pictures, now the page is made."""
+        self._reading = False
+        if self.is_active() and not self._shut:
+            self._sync()
+            self._show_warning()
+
     def _sync(self):
-        """Hand the watcher the triggers that can fire, pictures loaded and grey."""
+        """Hand the watcher the triggers that can fire, pictures loaded and grey. Ones not
+        read yet (or changed on disk) are read on a thread while the window keeps
+        painting. Anything may call this again meanwhile (a profile switching): that one
+        hands over what's read so far, and this one all of it, as the triggers are then."""
+        tried: set[str] = set()
+        while True:
+            able = [t for t in self.triggers
+                    if self.is_on(t) and self.ready(t) and self._playable(t)]
+            now = self._on_disk(able)
+            unread = [path for path, mtime in now.items() if path not in tried
+                      and (path not in self._gray or self._gray[path][0] != mtime)]
+            if not unread or self._reading:
+                break
+            tried.update(unread)
+            self._reading = True
+            try:
+                read = answering(self, lambda paths=unread: [(p, read_loaded(p)) for p in paths])
+            finally:
+                self._reading = False
+            if self._shut:
+                return
+            for path, got in read:
+                self._remember(path, got)
         items = []
-        for t in self.triggers:
-            if not (self.is_on(t) and self.ready(t) and self._playable(t)):
-                continue
-            got = [(p, path) for path in (t.images if t.uses_pictures else [])
-                   if (p := self._picture(path)) is not None]
+        for t in able:
+            got = [(self._gray[path][1], path) for path in (t.images if t.uses_pictures else [])
+                   if path in now and path in self._gray]
             if got or not t.uses_pictures:
                 items.append(Watched(t.id, [p for p, _path in got], t.number, t.cooldown,
                                      sources=list(t.sources), mode=t.mode, below=t.below,
@@ -1297,20 +1332,19 @@ class TriggersTab(QWidget):
 
     ready = staticmethod(trigger_ready)
 
-    def _picture(self, path: str) -> Picture | None:
-        try:
-            mtime = Path(path).stat().st_mtime
-        except OSError:
-            return None
-        got = self._gray.get(path)
-        if got is not None and got[0] == mtime:
-            return got[1]
-        new = read_loaded(path)
-        self._remember(path, new)
-        return new.pic if new is not None else None
+    @staticmethod
+    def _on_disk(triggers: list[Trigger]) -> dict[str, float]:
+        """The triggers' picture files that are there: path -> when it was last changed."""
+        out = {}
+        for path in {path: None for t in triggers if t.uses_pictures for path in t.images}:
+            try:
+                out[path] = Path(path).stat().st_mtime
+            except OSError:
+                continue
+        return out
 
     def _remember(self, path: str, got: Loaded | None):
-        """Keep what was read of a picture file for matching (_picture, _sync)."""
+        """Keep what was read of a picture file for matching (_sync)."""
         if got is None:
             return
         self._gray[path] = (got.mtime, got.pic)
