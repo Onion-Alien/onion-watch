@@ -1,5 +1,6 @@
-"""Saving a big picture (a 4K cut took 7 s on one PC) never holds the window up, and
-nothing is lost to a failed save or to closing meanwhile."""
+"""Saving a big picture (a 4K cut took 7 s on one PC) or reading it to watch for it never
+holds the window up, and nothing is lost to a failed save or to closing meanwhile."""
+import os
 import threading
 import time
 
@@ -40,7 +41,7 @@ def slow_save(monkeypatch):
 
 @pytest.fixture
 def stops(qapp):
-    """The longest the window went without answering, in seconds: stops()."""
+    """The longest the window went without answering, in seconds, since the last stops()."""
     state = {"last": time.perf_counter(), "worst": 0.0}
 
     def tick():
@@ -53,7 +54,8 @@ def stops(qapp):
 
     def worst():
         tick()
-        return state["worst"]
+        got, state["worst"] = state["worst"], 0.0
+        return got
     yield worst
     timer.stop()
 
@@ -170,3 +172,147 @@ def test_a_picture_is_kept_pixel_for_pixel_with_its_notes(qapp, tmp_path):
     kept = QImage(pictures.save_picture(img, "p", tmp_path))
     assert kept.convertToFormat(QImage.Format_ARGB32) == img
     assert pictures.cut_size(kept) == (3840, 2160) and pictures.is_web(kept)
+
+
+# ---------------------------------------------------------------- starting to watch
+
+READ_S = 0.3
+
+
+@pytest.fixture
+def slow_read(monkeypatch):
+    """Each picture takes READ_S to read for matching (a 4K one: 0.75 s on a slower PC)."""
+    real, seen = pictures.read_loaded, []
+
+    def read(path):
+        seen.append(path)
+        time.sleep(READ_S)
+        return real(path)
+    monkeypatch.setattr(triggerspanel, "read_loaded", read)
+    return seen
+
+
+def _three(tab):
+    for i in range(3):
+        tab._new(as_qimage(banner()[:, ::-1] if i else banner()), f"T{i}")
+    return list(tab.triggers)
+
+
+def _watched(tab):
+    return set(tab.watcher._items)
+
+
+def test_the_window_answers_while_watching_starts(tab, qapp, slow_read, stops):
+    ts = _three(tab)
+    qapp.processEvents()
+    stops()
+    tab.set_watching(True)
+    assert len(slow_read) == 3 and stops() < READ_S * 1.5       # not three in a row
+    assert _watched(tab) == {t.id for t in ts} and tab.watcher.running
+    # all of it is remembered: nothing's read again, and no thread's started for it
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(triggerspanel, "answering", lambda *_a: pytest.fail("nothing to read"))
+        tab._store()
+        tab.set_watching(False)
+        tab.set_watching(True)
+    assert len(slow_read) == 3 and _watched(tab) == {t.id for t in ts}
+
+
+def test_a_picture_changed_on_disk_is_read_again(tab):
+    t = _three(tab)[0]
+    tab.set_watching(True)
+    before = tab._gray[t.images[0]][1]
+    as_qimage(banner()[::-1]).save(t.images[0])
+    os.utime(t.images[0], (1, 1))
+    tab._store()
+    assert tab._gray[t.images[0]][0] == 1 and tab._gray[t.images[0]][1] is not before
+
+
+def test_stopped_while_the_pictures_are_read_stays_stopped(tab, slow_read):
+    """Watching's tick in the tray menu gets through meanwhile."""
+    _three(tab)
+    told = []
+    tab.active_changed.connect(told.append)
+    QTimer.singleShot(int(READ_S * 1000), lambda: tab.set_watching(False))
+    tab.set_watching(True)
+    assert len(slow_read) == 3
+    assert not tab.is_active() and not tab.watcher.running and not tab.poll.isActive()
+    assert tab.host.screen["on"] is False and told == [False]
+
+
+def test_stopped_and_started_again_meanwhile_watches_all(tab, slow_read):
+    ts = _three(tab)
+
+    def again():
+        tab.set_watching(False)
+        tab.set_watching(True)
+    QTimer.singleShot(int(READ_S * 1000), again)
+    tab.set_watching(True)
+    assert tab.is_active() and tab.watcher.running and tab.poll.isActive()
+    assert _watched(tab) == {t.id for t in ts} and tab.host.screen["on"] is True
+
+
+def test_what_changed_while_the_pictures_were_read_is_what_is_watched(tab, slow_read):
+    gone, off, stays = _three(tab)
+
+    def change():
+        tab.triggers.remove(gone)
+        off.enabled = False
+        stays.threshold = 0.61
+        tab._store()
+    QTimer.singleShot(int(READ_S * 1000), change)
+    tab.set_watching(True)
+    assert _watched(tab) == {stays.id}
+    assert tab.watcher._items[stays.id].threshold == stays.number
+
+
+def test_closed_while_the_pictures_are_read_does_not_start(tab, slow_read):
+    _three(tab)
+    QTimer.singleShot(int(READ_S * 1000), tab.shutdown)
+    tab.set_watching(True)
+    assert not tab.watcher.running and not tab.poll.isActive()
+
+
+def test_opening_with_watching_on_reads_them_once_the_window_is_made(
+        qapp, app_dir, fake_screen, slow_read, stops):
+    from onionwatch.ui.window.mainwindow import MainWindow
+    win = MainWindow(Config())
+    _three(win.triggers)
+    win.triggers.set_watching(True)
+    win.quit()
+    slow_read.clear()
+    win = MainWindow(Config.load(app_dir))
+    try:
+        tab = win.triggers
+        assert tab.is_active() and not slow_read        # not in the middle of making it
+        stops()
+        assert process_events(qapp, lambda: len(_watched(tab)) == 3)
+        assert len(slow_read) == 3 and stops() < READ_S * 1.5 and tab.watcher.running
+    finally:
+        win.quit()
+
+
+def test_half_saved_pictures_are_cleared_out_but_not_one_being_saved(tmp_path):
+    old = time.time() - 3600
+    left = ["0123456789ab.saving", "0123456789ab-c0ffee.saving"]
+    keep = ["0123456789ab.png", "notes.saving", "0123456789ab.saving.png"]
+    for name in [*left, *keep]:
+        (tmp_path / name).write_bytes(b"x")
+        os.utime(tmp_path / name, (old, old))
+    (tmp_path / "ba9876543210.saving").write_bytes(b"x")        # another copy, right now
+    pictures.sweep_unfinished(tmp_path)
+    assert {p.name for p in tmp_path.iterdir()} == {*keep, "ba9876543210.saving"}
+    pictures.sweep_unfinished(tmp_path / "none")                # no pictures yet
+
+
+def test_opening_clears_out_a_half_saved_picture(qapp, app_dir, fake_screen):
+    from onionwatch.ui.window.mainwindow import MainWindow
+    folder = app_dir / "triggers"
+    folder.mkdir()
+    (folder / "0123456789ab.saving").write_bytes(b"x")
+    os.utime(folder / "0123456789ab.saving", (1, 1))
+    win = MainWindow(Config())
+    try:
+        assert win.triggers.pictures == folder and not list(folder.iterdir())
+    finally:
+        win.quit()

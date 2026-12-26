@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import time
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -35,6 +37,8 @@ WEB_GUESS = (1920, 1080)          # ...what's watched, when that isn't known
 # zlib's level 1: a third of the default's time (a 4K picture of a game: 1.1 s, not
 # 3.4 s, on a slower PC) for a file about a seventh bigger
 PNG_QUALITY = 80
+UNFINISHED = re.compile(r"[0-9a-f]{12}(-[0-9a-f]{6})?\.saving")   # (picture_name's names)
+UNFINISHED_S = 600       # s: the slowest save takes far less
 THUMB = QSize(112, 64)   # an open card's pictures (card.THUMB_BIG on a wide card)
 
 
@@ -225,6 +229,22 @@ def save_picture(img: QImage, name: str, folder: Path) -> str:
         raise OSError(_("couldn't save the picture to {path}", path=path))
     os.replace(tmp, path)
     return str(path)
+
+
+def sweep_unfinished(folder: Path):
+    """Delete what an app that was ended while saving left behind: <name>.saving, named
+    as picture_name() does and untouched for UNFINISHED_S (a younger one may be another
+    copy of the app saving right now)."""
+    try:
+        with os.scandir(folder) as found:
+            for f in found:
+                if UNFINISHED.fullmatch(f.name) and f.is_file() \
+                        and time.time() - f.stat().st_mtime > UNFINISHED_S:
+                    os.unlink(f.path)
+    except FileNotFoundError:
+        pass                    # no pictures yet
+    except OSError:
+        log.debug("couldn't clear out %s", folder, exc_info=True)
 
 
 def picture_name(t: Trigger, folder: Path) -> str:

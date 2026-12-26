@@ -5,6 +5,8 @@ What changed between releases, for the release notes. Newest first.
 ## Unreleased
 
 - **Adding a big picture no longer freezes the window.** A cut of a whole 4K game could hold the app up for several seconds while its picture was saved. It's now saved in the background, about three times as fast, and the window keeps drawing meanwhile. The same goes for swapping a picture, copying a trigger and loading a trigger pack. Pictures are still kept pixel for pixel.
+- **Starting to watch no longer freezes the window** while big pictures are read, and neither does opening the app with watching on. The window keeps drawing until they're ready.
+- A half-saved picture left behind by an app that was ended while saving is now cleared out the next time it opens.
 
 ## 0.13.6 (2026-12-14)
 
