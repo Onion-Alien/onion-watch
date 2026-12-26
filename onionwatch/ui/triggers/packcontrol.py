@@ -6,7 +6,6 @@ onionwatch.engine.packs.
 TriggersTab makes one ``PackControl`` (``TriggersTab.packctl``)."""
 from __future__ import annotations
 
-import logging
 import uuid
 from pathlib import Path
 
@@ -18,9 +17,6 @@ from onionwatch.engine import packs, profiles
 from onionwatch.engine.screenwatch import Trigger
 from onionwatch.i18n import _, ngettext
 from onionwatch.ui.triggers.controller import MAX_TRIGGERS, Controller
-from onionwatch.ui.triggers.pictures import picture_name, save_picture
-
-log = logging.getLogger(__name__)
 
 
 class PackControl(Controller):
@@ -129,15 +125,7 @@ class PackControl(Controller):
             t.id = uuid.uuid4().hex[:12]
             t.enabled = True
             t.images = []
-            for data in pics:
-                img = QImage()
-                if not img.loadFromData(data) or tab._check_picture(img)[0] is None:
-                    continue
-                try:
-                    t.images.append(save_picture(img, picture_name(t, tab.pictures),
-                                                 tab.pictures))
-                except OSError:
-                    log.warning("couldn't keep a picture from a pack", exc_info=True)
+            tab.add_copies(t, pics)
             mapped = []
             for sid, name in sounds or [(sid, "") for sid in t.sounds]:
                 got = sid if sid in ids else by_name.get(name.lower()) if name else None

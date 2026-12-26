@@ -8,6 +8,7 @@ import os
 import uuid
 from collections import OrderedDict
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt
@@ -30,6 +31,10 @@ WEB_KEY = "OnionWatch size unknown"
 # it's added (a picture from the web is often many times the size it's shown at)
 WEB_FILL = 0.6
 WEB_GUESS = (1920, 1080)          # ...what's watched, when that isn't known
+# Qt's "quality" for a PNG is only how hard it's compressed, never what's in it. 80 is
+# zlib's level 1: a third of the default's time (a 4K picture of a game: 1.1 s, not
+# 3.4 s, on a slower PC) for a file about a seventh bigger
+PNG_QUALITY = 80
 THUMB = QSize(112, 64)   # an open card's pictures (card.THUMB_BIG on a wide card)
 
 
@@ -91,6 +96,30 @@ def picture_tint(img: QImage) -> np.ndarray | None:
     rgb = bgra[..., 2::-1].astype(np.float32) * (1 / 255)
     mask = bgra[..., 3] >= 128
     return screenwatch.tint(rgb, None if mask.all() else mask)
+
+
+class Loaded(NamedTuple):
+    """A picture file as the watcher wants it, read once (see read_loaded)."""
+    mtime: float
+    pic: Picture                        # its grey and mask
+    cut: tuple[int, int] | None         # cut_size()
+    wide: bool                          # is_web()
+    tint: np.ndarray | None             # picture_tint()
+    colours: np.ndarray | None          # picture_rgb()
+
+
+def read_loaded(path: str) -> Loaded | None:
+    """Everything matching needs of a picture file; None if it can't be read. Fine on
+    any thread (a 4K picture takes most of a second on a slower PC)."""
+    try:
+        mtime = Path(path).stat().st_mtime
+    except OSError:
+        return None
+    img = QImage(path)
+    pic = picture_of(img)
+    if pic is None:
+        return None
+    return Loaded(mtime, pic, cut_size(img), is_web(img), picture_tint(img), picture_rgb(img))
 
 
 def cut_size(img: QImage) -> tuple[int, int] | None:
@@ -191,7 +220,7 @@ def save_picture(img: QImage, name: str, folder: Path) -> str:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{name}.png"
     tmp = folder / f"{name}.saving"
-    if not img.save(str(tmp), "PNG"):
+    if not img.save(str(tmp), "PNG", PNG_QUALITY):
         tmp.unlink(missing_ok=True)
         raise OSError(_("couldn't save the picture to {path}", path=path))
     os.replace(tmp, path)
@@ -234,6 +263,27 @@ def picture_filter() -> str:
 
 THUMB_CACHE = 400       # thumbnails kept, so a card is made (or opened) without
 _thumbs: OrderedDict = OrderedDict()    # ...reading its pictures from disk again
+SMALL_CACHE = 100       # pictures read small (THUMB), waiting to be made thumbnails: the
+_small: OrderedDict = OrderedDict()     # ...thread that saved them reads them (read_small)
+
+
+def read_small(path: str) -> QImage:
+    """`path` read at THUMB's size, for thumb_pixmap(); kept, so a picture just saved
+    is read on the thread that saved it, not by the window. Fine on any thread."""
+    from onionwatch.ui.triggers.viewer import read_image
+    try:
+        st = os.stat(path)
+    except OSError:
+        return QImage()
+    key = (path, st.st_mtime_ns, st.st_size)
+    img = _small.get(key)
+    if img is None:
+        img = read_image(path, THUMB)
+        if not img.isNull():            # else not kept: it may be readable in a moment
+            _small[key] = img
+            while len(_small) > SMALL_CACHE:
+                _small.popitem(last=False)
+    return img
 
 
 def thumb_pixmap(path: str, size: QSize) -> QPixmap:
@@ -251,8 +301,7 @@ def thumb_pixmap(path: str, size: QSize) -> QPixmap:
     if pm is not None:
         _thumbs.move_to_end(key)
         return pm
-    from onionwatch.ui.triggers.viewer import read_image
-    pm = QPixmap.fromImage(read_image(path, THUMB))
+    pm = QPixmap.fromImage(read_small(path))
     if pm.isNull():
         return pm               # not kept: it may be readable in a moment
     pm = pm.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)

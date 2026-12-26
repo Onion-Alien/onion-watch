@@ -2,6 +2,10 @@
 
 What changed between releases, for the release notes. Newest first.
 
+## Unreleased
+
+- **Adding a big picture no longer freezes the window.** A cut of a whole 4K game could hold the app up for several seconds while its picture was saved. It's now saved in the background, about three times as fast, and the window keeps drawing meanwhile. The same goes for swapping a picture, copying a trigger and loading a trigger pack. Pictures are still kept pixel for pixel.
+
 ## 0.13.6 (2026-12-14)
 
 - **Games that came out black behind other windows are now seen.** Some games (DirectX 12, Vulkan) can't draw themselves when Watch asks, so their window came out black once you alt-tabbed away. Watch now takes those from Windows' own copy of the window instead, the same way Discord's screen share and OBS's *Window Capture* do. It still only looks: nothing is loaded into the game, its memory isn't read and no keys are sent. It needs Windows 11, where it can turn off the yellow "being recorded" border (Windows 10 can't, so there it works as before). A minimized game still can't be seen: Windows stops drawing it.
