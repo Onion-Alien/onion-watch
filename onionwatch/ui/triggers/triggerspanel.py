@@ -41,6 +41,7 @@ from onionwatch.engine.screenwatch import (INTERVALS_MS, MAX_PICTURES, MAX_SOUND
                                            Trigger, Watched, WindowRef)
 from onionwatch.i18n import _, ngettext
 from onionwatch.ui.kit import icons, kit, theme
+from onionwatch.ui.kit.busywait import answering
 from onionwatch.ui.kit.panel import UndoBar, card, hint_label
 from onionwatch.ui.kit.wheelguard import no_wheel
 from onionwatch.ui.settings.watching import share_label
@@ -54,11 +55,11 @@ from onionwatch.ui.triggers.categories import (MAX_PER_ROW, PAD, CategoriesDialo
                                                counts_text)
 from onionwatch.ui.triggers.controller import MAX_TRIGGERS, needs_part
 from onionwatch.ui.triggers.history import THUMB as LOG_THUMB, HistoryDialog
-from onionwatch.ui.triggers.pictures import (copied_picture, cut_size, delete_picture,
+from onionwatch.ui.triggers.pictures import (Loaded, copied_picture, cut_size, delete_picture,
                                              fit_web, flatness, hit_image, is_web, picture_file,
-                                             picture_filter, picture_name, picture_of, picture_rgb,
-                                             picture_tint, pictures_dir, save_picture, set_cut_size,
-                                             set_web, with_alpha)
+                                             picture_filter, picture_name, picture_of,
+                                             pictures_dir, read_loaded, read_small, save_picture,
+                                             set_cut_size, set_web, with_alpha)
 from onionwatch.ui.triggers.packcontrol import PackControl
 from onionwatch.ui.triggers.profilecontrol import ProfileControl
 from onionwatch.ui.triggers.windowpicker import places_label
@@ -98,6 +99,18 @@ HEAVY_FOR = 5.0         # ...the processor picked) for this long: say too many p
 LOST_SAY_AFTER = 5.0    # s a screen capture is gone before the page says so: most dropouts
                         # ...last under a second (anything going fullscreen, the UAC prompt),
                         # ...and a line that shows for that long only makes the page jump
+
+
+@dataclass
+class Kept:
+    """What became of one picture being added: saved as `path`, or refused (`why`:
+    title, text)."""
+    name: str
+    path: str = ""
+    web: bool = False
+    loaded: Loaded | None = None
+    notes: list[str] = dataclasses.field(default_factory=list)
+    why: tuple[str, str] | None = None
 
 
 @dataclass
@@ -1292,15 +1305,19 @@ class TriggersTab(QWidget):
         got = self._gray.get(path)
         if got is not None and got[0] == mtime:
             return got[1]
-        img = QImage(path)
-        pic = picture_of(img)
-        if pic is not None:
-            self._gray[path] = (mtime, pic)
-            self._cuts[path] = cut_size(img)
-            self._wide[path] = is_web(img)
-            self._tints[path] = picture_tint(img)
-            self._colours[path] = picture_rgb(img)
-        return pic
+        new = read_loaded(path)
+        self._remember(path, new)
+        return new.pic if new is not None else None
+
+    def _remember(self, path: str, got: Loaded | None):
+        """Keep what was read of a picture file for matching (_picture, _sync)."""
+        if got is None:
+            return
+        self._gray[path] = (got.mtime, got.pic)
+        self._cuts[path] = got.cut
+        self._wide[path] = got.wide
+        self._tints[path] = got.tint
+        self._colours[path] = got.colours
 
     def _playable(self, t: Trigger) -> list[str]:
         """The trigger's sounds that are still in the library, in its order."""
@@ -2360,7 +2377,7 @@ class TriggersTab(QWidget):
             self._sync()
         self._show_warning()
 
-    def _new(self, img: QImage | list[QImage], name: str, notes: list[str] = (),
+    def _new(self, img: QImage | str | list[QImage | str], name: str, notes: list[str] = (),
              sources: list | None = None, mode: str = "appear") -> Trigger | None:
         """A new trigger from a picture (or several), playing the default alert until
         another sound is picked; None when no picture could be used. `notes`: see
@@ -2374,7 +2391,7 @@ class TriggersTab(QWidget):
         t = Trigger(id=uuid.uuid4().hex[:12], name=name[:60] or _("Trigger"),
                     sounds=[self.host.default_sound] if self.host.default_sound else [],
                     sources=list(sources or []), mode=mode, category=self._new_category())
-        if not self._add_pictures(t, [img] if isinstance(img, QImage) else list(img),
+        if not self._add_pictures(t, [img] if isinstance(img, (QImage, str)) else list(img),
                                   notes=notes):
             return None
         self.triggers.append(t)
@@ -2406,51 +2423,37 @@ class TriggersTab(QWidget):
                             "like the words or an icon. (Transparent parts don't count.)"))
         return pic, ()
 
-    def _add_pictures(self, t: Trigger, imgs: list[QImage], names: list[str] = (),
+    def _add_pictures(self, t: Trigger, imgs: list[QImage | str], names: list[str] = (),
                       at: int | None = None, notes: list[str] = ()) -> int:
-        """Add pictures to a trigger (`at`: replace that one instead). Each is checked
+        """Add pictures (or picture files, by path) to a trigger (`at`: replace that one
+        instead), saved on a thread so the window keeps answering. Each is checked
         before it's saved, so a refused picture never replaces or joins the others;
         what was refused, and what may not be found (`notes`: more of that, from how
         a cut did while it was cut), is said once for the lot.
         Returns how many were added."""
         refused: list[tuple[str, str, str]] = []      # (name, title, text)
-        extra, notes = list(notes), []                # notes: (name, note)
-        added = left_out = 0
-        # a pasted or loaded picture doesn't say what it was cut from: most likely
-        # what the trigger watches, as it is now
-        here = self._source_size(t.source if t.source is not None else self.watcher.default)
-        web = 0
-        for i, img in enumerate(imgs):
-            if not img.isNull() and is_web(img):
-                img = fit_web(img, here)
-            if not img.isNull() and cut_size(img) is None:
-                set_cut_size(img, here)
-            name = names[i] if i < len(names) else _("Picture {n}", n=len(t.images) + 1)
-            if at is None and len(t.images) >= MAX_PICTURES:
-                left_out = len(imgs) - i
-                break
-            pic, why = self._check_picture(img)
-            if pic is None:
-                refused.append((name, *why))
+        warn: list[tuple[str, str]] = []              # (name, note)
+        added = web = 0
+        if at is not None and not 0 <= at < len(t.images):
+            at = None
+        kept, left_out = answering(self, self._keeping(t, imgs, names, at is not None))
+        for one in kept:
+            if one.why:
+                refused.append((one.name, one.why[0], one.why[1]))
                 continue
-            try:
-                path = save_picture(img, picture_name(t, self.pictures), self.pictures)
-            except OSError as e:
-                refused.append((name, _("Couldn't keep the picture"), str(e)))
-                continue
-            if at is not None and 0 <= at < len(t.images):
-                old, t.images[at] = t.images[at], path
+            if at is not None:
+                old, t.images[at] = t.images[at], one.path
                 delete_picture(old, self.pictures)
                 self._gray.pop(old, None)
                 self._cuts.pop(old, None)
                 self._wide.pop(old, None)
                 at = None                   # a second picture would only be added
             else:
-                t.images.append(path)
+                t.images.append(one.path)
+            self._remember(one.path, one.loaded)
             added += 1
-            web += is_web(img)
-            for note in self._picture_notes(pic, t, is_web(img)) + extra:
-                notes.append((name, note))
+            web += one.web
+            warn += [(one.name, note) for note in [*one.notes, *notes]]
         self._web_added = web
         row = self.rows.get(t.id)
         if row is not None:
@@ -2464,9 +2467,88 @@ class TriggersTab(QWidget):
                                    "pictures not added", left_out, max=MAX_PICTURES),
                           4000, "warn")
         self._say(refused, _("Some pictures couldn't be used"))
-        self._say([(n, _("This picture may not be found"), note) for n, note in notes],
+        self._say([(n, _("This picture may not be found"), note) for n, note in warn],
                   _("Some pictures may not be found"))
         return added
+
+    def _keeping(self, t: Trigger, imgs: list[QImage | str], names: list[str],
+                 swap: bool) -> Callable[[], tuple[list[Kept], int]]:
+        """The slow part of _add_pictures, to run on a thread: reads, checks and saves
+        `imgs` one at a time and gives (what became of each, how many there was no
+        room for). It changes nothing of the trigger's; `swap`: the first one kept
+        takes another's place."""
+        src = t.source if t.source is not None else self.watcher.default
+        # a pasted or loaded picture doesn't say what it was cut from: most likely
+        # what the trigger watches, as it is now
+        here = self._source_size(src)
+        folder, load = self.pictures, self.is_active()
+        have = len(t.images) - swap
+
+        def work() -> tuple[list[Kept], int]:
+            out: list[Kept] = []
+            n = have
+            for i, img in enumerate(imgs):
+                if n >= MAX_PICTURES:
+                    return out, len(imgs) - i
+                if isinstance(img, str):
+                    img = picture_file(img)
+                if not img.isNull() and is_web(img):
+                    img = fit_web(img, here)
+                if not img.isNull() and cut_size(img) is None:
+                    set_cut_size(img, here)
+                name = names[i] if i < len(names) else _("Picture {n}", n=n + 1)
+                pic, why = self._check_picture(img)
+                if pic is None:
+                    out.append(Kept(name, why=why))
+                    continue
+                try:
+                    path, loaded = self._save_picture(img, t, folder, load)
+                except OSError as e:
+                    out.append(Kept(name, why=(_("Couldn't keep the picture"), str(e))))
+                    continue
+                out.append(Kept(name, path, is_web(img), loaded,
+                                self._picture_notes(pic, t, is_web(img))))
+                n += 1
+            return out, 0
+        return work
+
+    @staticmethod
+    def _save_picture(img: QImage, t: Trigger, folder: Path, load: bool
+                      ) -> tuple[str, Loaded | None]:
+        """Save a picture for `t`, on a thread, and read there what the window needs of
+        it next: its thumbnail and (`load`: watching is on) what it's matched with."""
+        path = save_picture(img, picture_name(t, folder), folder)
+        try:
+            read_small(path)
+            return path, read_loaded(path) if load else None
+        except Exception:  # noqa: BLE001 - it's saved: the window reads it itself then
+            log.warning("reading a picture just saved failed", exc_info=True)
+            return path, None
+
+    def add_copies(self, t: Trigger, sources: list[str | bytes]):
+        """Give `t`, not in the list yet, copies of pictures: another trigger's files,
+        or a pack's (bytes, checked as a new picture is). One that can't be read or
+        saved is left out."""
+        folder, load = self.pictures, self.is_active()
+
+        def work() -> list[tuple[str, Loaded | None]]:
+            out = []
+            for src in sources:
+                img = QImage()
+                if isinstance(src, str):
+                    img = QImage(src)
+                elif not img.loadFromData(src) or self._check_picture(img)[0] is None:
+                    continue
+                if img.isNull():
+                    continue
+                try:
+                    out.append(self._save_picture(img, t, folder, load))
+                except OSError:
+                    log.warning("couldn't keep a copy of a picture", exc_info=True)
+            return out
+        for path, loaded in answering(self, work):
+            t.images.append(path)
+            self._remember(path, loaded)
 
     @staticmethod
     def _web_tip(row: TriggerRow):
@@ -2689,7 +2771,7 @@ class TriggersTab(QWidget):
         path, __ = QFileDialog.getOpenFileName(self, _("Picture to look for"), str(Path.home()),
                                               picture_filter())
         if path:
-            self._new(picture_file(path), Path(path).stem)
+            self._new(path, Path(path).stem)
 
     def add_from_clipboard(self):
         usage.used("paste-picture")
@@ -2706,14 +2788,14 @@ class TriggersTab(QWidget):
         usage.used("picture-file")
         paths, __ = QFileDialog.getOpenFileNames(self, _("Pictures to look for"),
                                                 str(Path.home()), picture_filter())
-        if paths and self._add_pictures(row.t, [picture_file(p) for p in paths],
+        if paths and self._add_pictures(row.t, list(paths),
                                         [Path(p).name for p in paths]):
             self._store()
 
     def _add_dropped_files(self, row: TriggerRow, paths: list[str]):
         """Picture files dropped on a card: onto its trigger."""
         usage.used("picture-file")
-        if paths and self._add_pictures(row.t, [picture_file(p) for p in paths],
+        if paths and self._add_pictures(row.t, list(paths),
                                         [Path(p).name for p in paths]):
             self._store()
 
@@ -2776,7 +2858,7 @@ class TriggersTab(QWidget):
         """Swap one of the trigger's pictures for a file."""
         path, __ = QFileDialog.getOpenFileName(self, _("Picture to look for"), str(Path.home()),
                                               picture_filter())
-        if path and self._add_pictures(row.t, [picture_file(path)], [Path(path).name],
+        if path and self._add_pictures(row.t, [path], [Path(path).name],
                                        at=index):
             self._store()
 
@@ -2938,14 +3020,7 @@ class TriggersTab(QWidget):
         t = row.t.copy(uuid.uuid4().hex[:12])
         t.name = row.t.name[:53] + " (copy)"
         t.images = []
-        for path in row.t.images:
-            img = QImage(path)
-            if img.isNull():
-                continue
-            try:
-                t.images.append(save_picture(img, picture_name(t, self.pictures), self.pictures))
-            except OSError:
-                log.warning("couldn't copy the picture %s", path, exc_info=True)
+        self.add_copies(t, list(row.t.images))
         self._insert(t, after=row.t)
 
     def _insert(self, t: Trigger, after: Trigger | None = None) -> TriggerRow:
@@ -2977,15 +3052,15 @@ class TriggersTab(QWidget):
             if src is None:
                 return
             if dlg.source == PASTE:
-                imgs = [copied_picture()]
+                imgs: list[QImage | str] = [copied_picture()]
             elif dlg.paths:
-                imgs = [picture_file(path) for path in dlg.paths]
+                imgs = list(dlg.paths)
                 name = Path(dlg.paths[0]).stem
             else:
                 imgs = [dlg.image] if dlg.image is not None else []
-                for img in imgs:
-                    set_web(img)        # dragged out of a browser: its size is anyone's guess
-            if imgs and not all(img.isNull() for img in imgs):
+                if dlg.image is not None:
+                    set_web(dlg.image)  # dragged out of a browser: its size is anyone's guess
+            if any(isinstance(img, str) or not img.isNull() for img in imgs):
                 self._new(imgs, name, sources=[src], mode=what)
             return
         if what in PICTURE_KINDS and dlg.source == CUT:
