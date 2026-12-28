@@ -4,8 +4,8 @@
 
 # Onion Watch
 
-**Plays a sound when something shows up in a game, even while you're alt-tabbed
-into a different one.**
+**The free alert app for Windows games: it plays a sound when something shows up in your
+game, even while you're alt-tabbed into a different one.**
 
 A rare spawn, a queue pop, a whisper, a health bar running low: pick the game's
 window, cut out the thing to watch for, choose a sound. Onion Watch keeps looking
@@ -19,13 +19,22 @@ Version **0.13.6** · Windows 10 / 11 · free, no account, no internet needed ·
 [VirusTotal: 61 of 61 clean](https://www.virustotal.com/gui/file/d5a9f71ebb343c9b1e71e2f1552e15e9dc4d899f7fe81f5196e226477ce7e59c) · [what's new](https://github.com/Onion-Alien/onion-watch/releases/latest)
 <!-- /release -->
 
-![Onion Watch watching a game, one trigger open](docs/screenshots/main.png?v=ab1bf824)
+![Onion Watch watching a game, one trigger open](docs/screenshots/main.png?v=689b901e)
+
+## Try it in about a minute
+
+1. **[Download `OnionWatch-Installer.exe`](https://github.com/Onion-Alien/onion-watch/releases/latest/download/OnionWatch-Installer.exe)**
+   and run it. It installs for your user, no admin rights. If Windows warns you
+   (the installer isn't code-signed), click **More info → Run anyway**.
+2. Pick your game's window at the bottom, then **Cut picture…** and drag a box
+   around the thing to watch for.
+3. Choose a sound, click **Start watching**, and go do something else.
 
 | | |
 |---|---|
 | ![The window picker](docs/screenshots/window-picker.png?v=11bc8ea6) | ![Cutting a picture from a window](docs/screenshots/cut-picture.png?v=3f96fee0) |
 | Pick the windows, or every copy of a game | Cut the thing to watch for straight out of the game |
-| ![Picking a health bar and its colour](docs/screenshots/health-bar.png?v=396ea8e8) | ![Categories and profiles](docs/screenshots/categories.png?v=41cbf3ba) |
+| ![Picking a health bar and its colour](docs/screenshots/health-bar.png?v=396ea8e8) | ![Categories and profiles](docs/screenshots/categories.png?v=315d29c6) |
 | Or point it at a health bar | Hundreds of triggers in categories and profiles |
 
 ## It only looks
@@ -59,14 +68,7 @@ Updates and privacy.
 
 The full list and how the matching works: [docs/FEATURES.md](docs/FEATURES.md).
 
-## Get started
-
-1. **[Download `OnionWatch-Installer.exe`](https://github.com/Onion-Alien/onion-watch/releases/latest/download/OnionWatch-Installer.exe)**
-   and run it. It installs for your user, no admin rights. If Windows warns you
-   (the installer isn't code-signed), click **More info → Run anyway**.
-2. Pick your game's window at the bottom, then **Cut picture…** and drag a box
-   around the thing to watch for.
-3. Choose a sound, click **Start watching**, and go do something else.
+## With Onion Board
 
 Use [Onion Board](https://github.com/Onion-Alien/onion-board), the free soundboard?
 Onion Watch is also its Triggers tab: click **Get Onion Watch** there.
