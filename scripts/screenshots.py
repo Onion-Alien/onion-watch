@@ -349,7 +349,7 @@ def main(out: Path):
     tab._layout_sections()
     for row in tab.rows.values():
         row.set_open(False)
-    win.resize(1040, 640)
+    win.resize(1040, 720)     # tall enough for the whole open card
     # long enough for the open card's picture, which is drawn a moment after the layout
     end = time.monotonic() + 0.8
     while time.monotonic() < end:
