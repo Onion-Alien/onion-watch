@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -274,7 +275,31 @@ def set_language(code: str) -> str:
         return ENGLISH
     _lang = code
     _catalog = {k: v for k, v in data.items() if not k.startswith("_")}
+    if code in RTL:
+        _catalog = {k: [_reads_rtl(f) for f in v] if isinstance(v, list) else _reads_rtl(v)
+                    for k, v in _catalog.items()}
     return code
+
+
+RLM = "\u200f"             # an invisible letter that reads right to left
+_BLOCK = re.compile(r"(\n|</?(?:p|ul|ol|li|div|h\d|table|tr|td)\b[^>]*>)")
+_FIRST = re.compile(r"<[^<>]*>|&\w+;|(\{|[^\W\d_])")   # past markup: a letter or {name}
+
+
+def _reads_rtl(text: str) -> str:
+    """The same as Onion Board's: Qt reads a line the way its first letter goes, so an
+    Arabic sentence starting with "Onion Watch" or a trigger's {name} read left to right,
+    its full stop at the wrong end. An RLM before that letter keeps the line right to left;
+    the name itself still reads its own way. Lines with no Arabic in them stay as they are."""
+    if not isinstance(text, str):
+        return text
+    lines = _BLOCK.split(text)
+    for i, line in enumerate(lines):
+        at = next((m.start() for m in _FIRST.finditer(line) if m.group(1)), -1)
+        if at >= 0 and unicodedata.bidirectional(line[at]) not in ("R", "AL") \
+                and any(unicodedata.bidirectional(c) in ("R", "AL") for c in line[at:]):
+            lines[i] = line[:at] + RLM + line[at:]
+    return "".join(lines)
 
 
 def in_language(code: str, make):

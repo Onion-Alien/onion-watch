@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDoubleSpinBox,
 from onionwatch.engine import profiles, screenwatch
 from onionwatch.engine.screenwatch import (INTERVALS_MS, MAX_PICTURES, MAX_SOUNDS, Monitor, Trigger,
                                            WindowRef)
+from onionwatch import i18n
 from onionwatch.i18n import _
 from onionwatch.ui.kit import icons, theme
 from onionwatch.ui.kit.panel import dialog_layout, hint_label
@@ -188,6 +189,9 @@ class TriggerRow(QFrame):
         self.name.setMinimumWidth(50)
         self.name.setPlaceholderText(_("Name, e.g. Rare spawn"))
         self.name.setMaxLength(60)
+        if i18n.is_rtl():       # beside its picture, whichever letters it's in
+            self.name.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute
+                                   | Qt.AlignmentFlag.AlignVCenter)
         self.name.setCursorPosition(0)          # a long name shows its start, not its end
         self.setProperty("interactive", True)
         self.setProperty("hovered", False)
