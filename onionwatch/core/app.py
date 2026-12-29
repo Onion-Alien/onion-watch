@@ -194,7 +194,11 @@ def main():
     from onionwatch.ui.window import splash
     if TRAY_ARG not in sys.argv:   # Hoot hops about while the window is built
         splash.show()
-    app.setStyle("Fusion")
+    if i18n.is_rtl():
+        from onionwatch.ui.kit.labelside import RtlStyle
+        app.setStyle(RtlStyle())
+    else:
+        app.setStyle("Fusion")
     from onionwatch.ui.kit import theme
     app.setWindowIcon(theme.app_icon())
     from onionwatch.ui.window.mainwindow import MainWindow
